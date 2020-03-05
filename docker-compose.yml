@@ -1,0 +1,162 @@
+version: '3.8'
+
+services:
+  # PostgreSQL with PostGIS for geospatial data
+  postgres:
+    image: postgis/postgis:15-3.3
+    hostname: postgres
+    container_name: postgres
+    environment:
+      POSTGRES_DB: traffic
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: password
+      POSTGRES_MULTIPLE_EXTENSIONS: postgis,hstore,postgis_topology
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./config/postgresql/init.sql:/docker-entrypoint-initdb.d/init.sql
+
+  # Redis for caching and real-time data
+  redis:
+    image: redis:7-alpine
+    hostname: redis
+    container_name: redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+
+  # Kafka for streaming traffic data
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.4.0
+    hostname: zookeeper
+    container_name: zookeeper
+    ports:
+      - "2181:2181"
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+
+  kafka:
+    image: confluentinc/cp-kafka:7.4.0
+    hostname: kafka
+    container_name: kafka
+    depends_on:
+      - zookeeper
+    ports:
+      - "29092:29092"
+      - "9092:9092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: 'zookeeper:2181'
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+
+  # Airflow Webserver
+  airflow-webserver:
+    build: ./docker/airflow
+    hostname: airflow-webserver
+    container_name: airflow-webserver
+    depends_on:
+      - postgres
+      - redis
+      - kafka
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://postgres:password@postgres:5432/traffic
+      AIRFLOW__CORE__FERNET_KEY: 'your-fernet-key-here-32-characters'
+      AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+      GOOGLE_MAPS_API_KEY: ${GOOGLE_MAPS_API_KEY}
+      HERE_API_KEY: ${HERE_API_KEY}
+      TWITTER_BEARER_TOKEN: ${TWITTER_BEARER_TOKEN}
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./scripts:/opt/airflow/scripts
+      - ./config:/opt/airflow/config
+      - airflow-logs:/opt/airflow/logs
+    ports:
+      - "8080:8080"
+    command: webserver
+
+  # Airflow Scheduler
+  airflow-scheduler:
+    build: ./docker/airflow
+    hostname: airflow-scheduler
+    container_name: airflow-scheduler
+    depends_on:
+      - postgres
+      - redis
+      - kafka
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://postgres:password@postgres:5432/traffic
+      AIRFLOW__CORE__FERNET_KEY: 'your-fernet-key-here-32-characters'
+      AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+      GOOGLE_MAPS_API_KEY: ${GOOGLE_MAPS_API_KEY}
+      HERE_API_KEY: ${HERE_API_KEY}
+      TWITTER_BEARER_TOKEN: ${TWITTER_BEARER_TOKEN}
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./scripts:/opt/airflow/scripts
+      - ./config:/opt/airflow/config
+      - airflow-logs:/opt/airflow/logs
+    command: scheduler
+
+  # React Dashboard
+  react-dashboard:
+    build: ./frontend
+    hostname: react-dashboard
+    container_name: react-dashboard
+    depends_on:
+      - postgres
+      - redis
+    ports:
+      - "3000:3000"
+    environment:
+      REACT_APP_API_URL: http://localhost:8080
+      REACT_APP_POSTGRES_HOST: postgres
+      REACT_APP_REDIS_HOST: redis
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+
+  # Traffic Camera Processing Service
+  camera-processor:
+    build: ./docker/camera-processor
+    hostname: camera-processor
+    container_name: camera-processor
+    depends_on:
+      - kafka
+      - redis
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+    volumes:
+      - ./scripts/cv_models:/app/models
+      - camera-data:/app/data
+
+  # Route Optimization Service
+  route-optimizer:
+    build: ./docker/route-optimizer
+    hostname: route-optimizer
+    container_name: route-optimizer
+    depends_on:
+      - postgres
+      - redis
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: traffic
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: password
+      REDIS_HOST: redis
+    volumes:
+      - ./scripts/optimization:/app/optimization
+
+volumes:
+  postgres-data:
+  redis-data:
+  airflow-logs:
+  camera-data:
